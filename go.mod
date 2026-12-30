@@ -1,5 +1,3 @@
-module github.com/smallyunet/dijkstrademo
+module github.com/smallyunet/dijkstra-demo
 
-go 1.23.2
-
-require github.com/mr-tron/base58 v1.2.0
+go 1.23

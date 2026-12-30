@@ -1,80 +1,133 @@
-# Dijkstra Demo
+# dijkstra
 
-This project provides an implementation of **Dijkstra's shortest path algorithm** and **Depth-First Search (DFS)** for network routing. The implementation includes support for node blacklisting and is designed for flexibility with various topologies using Go's `sync.Map`.
+[![Go tests](https://github.com/smallyunet/dijkstra-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/smallyunet/dijkstra-demo/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/smallyunet/dijkstra-demo.svg)](https://pkg.go.dev/github.com/smallyunet/dijkstra-demo)
 
-## Features
+Find minimum-cost routes in directed or undirected graphs with Go 1.23+ and
+the standard library. Use your own node IDs, such as strings, integers, or
+coordinate structs. Weights are non-negative `int64` values.
 
-- Dijkstra's algorithm for finding the shortest path
-- DFS-based path enumeration
-- Blacklist support for excluding specific nodes
-- Address and Edge abstractions with Base58 encoding
-- Extensive unit testing with different network topologies (circle, subnet, multi-path, diamond, etc.)
+## Install
 
-## Project Structure
-
-```
-.
-├── common.go           # Shared types and utilities (Address, EdgeId, Base58, MarshalText, etc.)
-├── dijkstra.go         # Dijkstra shortest path algorithm
-├── dfs.go              # DFS traversal and topology utilities
-├── route.go            # Common interface definitions and path sorting
-├── dijkstra_test.go    # Unit tests for Dijkstra algorithm
-├── dfs_test.go         # Unit tests for DFS
-├── go.mod              # Go module file
-├── go.sum              # Dependency checksums
+```sh
+go get github.com/smallyunet/dijkstra-demo@latest
 ```
 
-## Getting Started
+## Find a route
 
-### Prerequisites
+The direct route from A to C costs 9. Going through B costs 5.
 
-- Go 1.18 or later
-- Git
+```go
+package main
 
-### Installation
+import (
+    "fmt"
+    "log"
 
-Clone the repository:
+    "github.com/smallyunet/dijkstra-demo"
+)
 
-```
-git clone https://github.com/smallyunet/dijkstra-demo
-cd dijkstra-demo
-```
+func main() {
+    g := dijkstra.New[string]()
+    g.AddEdge("A", "C", 9)
+    g.AddEdge("A", "B", 2)
+    g.AddEdge("B", "C", 3)
 
-Install dependencies:
-
-```
-go mod tidy
-```
-
-Run the tests:
-
-```
-go test -v
-```
-
-## Usage
-
-The main structs and functions:
-
-- `DFS` and `Dijkstra` implement the `route` interface
-- `NewTopology(nodes, edges, blacklist)` initializes the graph
-- `GetShortPathTree(from, to)` returns shortest paths
-
-Example use:
-
-```
-route := &Dijkstra{}
-route.NewTopology(nodes, edges, blacklist)
-shortestPath := route.GetShortPathTree(fromAddress, toAddress)
+    path, err := g.ShortestPath("A", "C")
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(path.Nodes, path.Cost) // [A B C] 5
+}
 ```
 
-## Address and EdgeId Format
+`AddEdge` creates both endpoints. Use `AddUndirectedEdge` to set both
+directions, or `AddNode` for an isolated node. Setting an existing edge
+replaces its weight and preserves insertion order. Check the returned
+error when weights come from input.
 
-- `Address` is a 20-byte identifier
-- `EdgeId` is a 40-byte structure composed of two addresses
-- Conversion to/from Base58 is supported via `ToBase58` and `FromBase58`
+## Choose a query
 
-## License
+| Goal | Call | Result |
+| --- | --- | --- |
+| One destination | `g.ShortestPath("A", "C")` | One path and its total cost |
+| Many destinations | `g.ShortestPaths("A")` | A snapshot with `DistanceTo` and `PathTo` |
+| Avoid a node | `g.Without("B").ShortestPath("A", "C")` | The direct route at cost 9 |
+| Explore alternatives | `g.SimplePaths("A", "C")` | A lazy sequence in depth-first order |
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+Reuse a tree when the source stays the same. Later graph edits leave the
+snapshot intact.
 
+```go
+tree, err := g.ShortestPaths("A")
+if err != nil {
+    log.Fatal(err)
+}
+for _, dst := range []string{"B", "C"} {
+    cost, err := tree.DistanceTo(dst)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(dst, cost)
+}
+```
+
+Simple paths never repeat a node. DFS ignores weights, so the first path
+may be expensive. The number of paths can grow factorially. Break early
+when possible. Each yielded slice is yours to keep.
+
+```go
+for nodes := range g.SimplePaths("A", "C") {
+    fmt.Println(nodes)
+    if len(nodes) == 2 {
+        break
+    }
+}
+```
+
+## Behavior and limits
+
+- Node IDs must work as Go map keys and equal themselves. Avoid NaN keys.
+- A known node reaches itself at cost zero. Zero-weight edges are valid.
+  For equal costs the first route discovered wins. Neighbors are visited
+  in insertion order and the queue breaks ties in enqueue order.
+- `ErrNegativeWeight` leaves the graph unchanged. Shortest-path queries
+  distinguish `ErrNodeNotFound` (unknown endpoint), `ErrNoPath` (disconnected)
+  and `ErrOverflow` (minimum cost above `math.MaxInt64`). Use `errors.Is`.
+  DFS yields nothing for missing or disconnected endpoints.
+- Concurrent reads are safe. Synchronize writes with all reads and iterations.
+  The zero value works. Use `g.Without()` to clone a graph.
+- Dijkstra uses a binary min-heap with stale entries and predecessor links.
+  Worst-case time is O((V + E) log(V + 1)) and auxiliary space is O(V + E).
+  A single-target search stops when the destination is settled.
+  Tree distance lookup takes expected O(1) time. Reconstructing a path takes
+  time proportional to its length.
+
+## Migrating from the original demo
+
+This is a breaking change from [the untagged demo](https://github.com/smallyunet/dijkstra-demo/tree/a6a8b77).
+Update imports from `github.com/smallyunet/dijkstrademo` to the install path above.
+
+- Replace `Address` with your own ID type, for example `[20]byte`. Handle
+  Base58 or text encoding in the application.
+- Replace `sync.Map` and `EdgeId` with `AddNode` and `AddEdge(a, b, weight)`.
+  Apply the previous blacklist with `g.Without(blocked...)`.
+- The old pair queries searched from the second argument to the first.
+  To preserve that direction, replace `GetShortPathTree(x, y)` with
+  `ShortestPath(y, x)` or `SimplePaths(y, x)`. Returned paths start at the
+  source. Handle query errors explicitly. Sort collected DFS results yourself
+  if you need hop order.
+
+## Contributing
+
+Include a focused regression test for bug fixes. The suite checks random
+graphs against Floyd–Warshall and runs the [examples](example_test.go).
+
+```sh
+gofmt -w *.go
+go vet ./...
+go test -race -cover ./...
+go test -bench=. -benchmem ./...
+```
+
+[MIT License](LICENSE)

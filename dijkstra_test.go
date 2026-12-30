@@ -1,459 +1,174 @@
-package dijkstra
+package dijkstra_test
 
 import (
-	"fmt"
+	"math"
+	"math/rand"
+	"slices"
 	"sync"
 	"testing"
+
+	"github.com/smallyunet/dijkstra-demo"
 )
 
-func TestBasic(t *testing.T) {
-	// reference: https://www.cartagena99.com/recursos/alumnos/apuntes/dijkstra_algorithm.pdf
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-		"AMkN2sRQyT3qHZQqwEycHCX2ezdZNpXNdJ",
+func TestGraph(t *testing.T) {
+	type point struct{ X, Y int }
+	a, b, c := point{}, point{1, 0}, point{2, 0}
+	var g dijkstra.Graph[point]
+	if err := g.AddUndirectedEdge(a, b, -1); err != dijkstra.ErrNegativeWeight {
+		t.Fatal(err)
 	}
-	nodes := new(sync.Map)
-
-	for k, n := range names {
-		addr, _ := FromBase58(n)
-		nodes.Store(addr, int64(k))
+	if _, err := g.ShortestPaths(a); err != dijkstra.ErrNodeNotFound {
+		t.Fatal(err)
 	}
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[1], names[0]})
-	edgeNames = append(edgeNames, []string{names[2], names[0]})
-	edgeNames = append(edgeNames, []string{names[2], names[1]})
-	edgeNames = append(edgeNames, []string{names[3], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[2]})
-	edgeNames = append(edgeNames, []string{names[3], names[2]})
-	edgeNames = append(edgeNames, []string{names[4], names[2]})
-	edgeNames = append(edgeNames, []string{names[4], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[4]})
-
-	edgeDistance := make(map[int]int64)
-	edgeDistance[0] = 10
-	edgeDistance[1] = 3
-	edgeDistance[2] = 1
-	edgeDistance[3] = 2
-	edgeDistance[4] = 4
-	edgeDistance[5] = 8
-	edgeDistance[6] = 2
-	edgeDistance[7] = 7
-	edgeDistance[8] = 9
-	if len(edgeDistance) != len(edgeNames) {
-		return
+	g.AddNode(a)
+	if p, err := g.ShortestPath(a, a); err != nil || p.Cost != 0 || !slices.Equal(p.Nodes, []point{a}) {
+		t.Fatal(p, err)
 	}
-
-	edges := new(sync.Map)
-	for i, en := range edgeNames {
-		NodeA := en[0]
-		NodeB := en[1]
-		addrA, _ := FromBase58(NodeA)
-		addrB, _ := FromBase58(NodeB)
-
-		var nodeANodeB EdgeId
-		copy(nodeANodeB[:AddrLen], addrA[:])
-		copy(nodeANodeB[AddrLen:], addrB[:])
-		edges.Store(nodeANodeB, edgeDistance[i])
+	if _, err := g.ShortestPath(a, c); err != dijkstra.ErrNodeNotFound {
+		t.Fatal(err)
 	}
-
-	fromIndex := 0
-	toIndex := 3
-	fromAddress, err := FromBase58(names[fromIndex])
-	toAddress, err := FromBase58(names[toIndex])
+	g.AddUndirectedEdge(b, a, 2)
+	g.AddEdge(b, c, 0)
+	g.AddEdge(a, c, 5)
+	tree, err := g.ShortestPaths(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Printf("--- from [%d] to [%d] \n", fromIndex, toIndex)
-	route := &Dijkstra{}
-	route.NewTopology(nodes, edges, nil)
-	spt := route.GetShortPathTree(fromAddress, toAddress)
-	for index := 0; index < len(spt); index++ {
-		for _, v := range spt[index] {
-			node, _ := nodes.Load(v)
-			fmt.Printf("%d ", node)
+	copyGraph := g.Without(b)
+	g.AddEdge(a, c, 1)
+	g.AddEdge(a, c, -1)
+	p, err := tree.PathTo(c)
+	if err != nil || p.Cost != 2 || !slices.Equal(p.Nodes, []point{a, b, c}) {
+		t.Fatal(p, err)
+	}
+	p.Nodes[0] = b
+	if p, err := tree.PathTo(c); err != nil || p.Nodes[0] != a {
+		t.Fatal(p, err)
+	}
+	if p, err := g.ShortestPath(a, c); err != nil || p.Cost != 1 {
+		t.Fatal(p, err)
+	}
+	if p, err := copyGraph.ShortestPath(a, c); err != nil || p.Cost != 5 {
+		t.Fatal(p, err)
+	}
+	if _, err := copyGraph.ShortestPath(b, a); err != dijkstra.ErrNodeNotFound {
+		t.Fatal(err)
+	}
+	if _, err := g.ShortestPath(c, a); err != dijkstra.ErrNoPath {
+		t.Fatal(err)
+	}
+	if _, err := tree.DistanceTo(point{9, 9}); err != dijkstra.ErrNodeNotFound {
+		t.Fatal(err)
+	}
+}
+
+func TestOverflow(t *testing.T) {
+	g := dijkstra.New[int]()
+	g.AddEdge(0, 1, math.MaxInt64)
+	g.AddEdge(1, 2, 1)
+	g.AddEdge(2, 3, math.MaxInt64)
+	g.AddEdge(1, 4, 0)
+	g.AddEdge(4, 2, 0)
+	if p, err := g.ShortestPath(0, 2); err != nil || p.Cost != math.MaxInt64 {
+		t.Fatal(p, err)
+	}
+	g.AddEdge(3, 5, math.MaxInt64)
+	if _, err := g.ShortestPath(0, 5); err != dijkstra.ErrOverflow {
+		t.Fatal(err)
+	}
+}
+
+// Compare every pair against an independent Floyd-Warshall implementation.
+func TestRandomGraphs(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	const n = 12
+	const inf = 1 << 30
+	for trial := 0; trial < 100; trial++ {
+		g := dijkstra.New[int]()
+		var dist, weight [n][n]int64
+		for i := range n {
+			g.AddNode(i)
+			for j := range n {
+				if i == j {
+					continue
+				}
+				dist[i][j] = inf
+				if rng.Intn(4) == 0 {
+					dist[i][j] = rng.Int63n(10)
+					g.AddEdge(i, j, dist[i][j])
+				}
+			}
 		}
-		fmt.Println()
-	}
-}
-
-func getResultD(names []string, edgeNames [][]string, fromIndex, toIndex int) ShortPathTree {
-	nodes := new(sync.Map)
-	for k, n := range names {
-		addr, _ := FromBase58(n)
-		nodes.Store(addr, int64(k))
-	}
-
-	edges := new(sync.Map)
-	for _, en := range edgeNames {
-		NodeA := en[0]
-		NodeB := en[1]
-		addrA, _ := FromBase58(NodeA)
-		addrB, _ := FromBase58(NodeB)
-
-		var nodeANodeB EdgeId
-		copy(nodeANodeB[:AddrLen], addrA[:])
-		copy(nodeANodeB[AddrLen:], addrB[:])
-		edges.Store(nodeANodeB, int64(1))
-	}
-
-	fromAddress, err := FromBase58(names[fromIndex])
-	toAddress, err := FromBase58(names[toIndex])
-	if err != nil {
-		fmt.Println(err)
-		return nil
-	}
-
-	route := &Dijkstra{}
-	route.NewTopology(nodes, edges, *new([]Address))
-	spt := route.GetShortPathTree(fromAddress, toAddress)
-
-	from, _ := nodes.Load(fromAddress)
-	to, _ := nodes.Load(toAddress)
-	fmt.Printf("--- [dijkstra] path from [%d] to [%d]:\n", from, to)
-	for index := 0; index < len(spt); index++ {
-		for _, v := range spt[index] {
-			node, _ := nodes.Load(v)
-			fmt.Printf("%d ", node)
+		weight = dist
+		for k := range n {
+			for i := range n {
+				for j := range n {
+					dist[i][j] = min(dist[i][j], dist[i][k]+dist[k][j])
+				}
+			}
 		}
-		fmt.Println()
-	}
-	return spt
-}
-
-func TestSPTD(t *testing.T) {
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-		"AMkN2sRQyT3qHZQqwEycHCX2ezdZNpXNdJ",
-	}
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[0]})
-	edgeNames = append(edgeNames, []string{names[0], names[2]})
-	edgeNames = append(edgeNames, []string{names[2], names[0]})
-	edgeNames = append(edgeNames, []string{names[2], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[2]})
-	edgeNames = append(edgeNames, []string{names[4], names[2]})
-	edgeNames = append(edgeNames, []string{names[2], names[4]})
-	spt1 := getResult(names, edgeNames, 1, 4)
-	spt2 := getResultD(names, edgeNames, 1, 4)
-	if !sliceEqual(spt1[0], spt2[0]) {
-		t.Error()
-	}
-}
-
-func TestSptWithSubnetD(t *testing.T) {
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-		"AMkN2sRQyT3qHZQqwEycHCX2ezdZNpXNdJ",
-		"Ac54scP31i6h5zUsYGPegLf2yUSCK74KYC",
-		"AQAz1RTZLW6ptervbNzs29rXKvKJuFNxMg",
-	}
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[0]})
-	edgeNames = append(edgeNames, []string{names[0], names[2]})
-	edgeNames = append(edgeNames, []string{names[2], names[0]})
-	edgeNames = append(edgeNames, []string{names[2], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[2]})
-	edgeNames = append(edgeNames, []string{names[1], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[1]})
-	edgeNames = append(edgeNames, []string{names[4], names[5]})
-	edgeNames = append(edgeNames, []string{names[5], names[4]})
-	edgeNames = append(edgeNames, []string{names[4], names[6]})
-	edgeNames = append(edgeNames, []string{names[6], names[4]})
-	edgeNames = append(edgeNames, []string{names[5], names[6]})
-	edgeNames = append(edgeNames, []string{names[6], names[5]})
-	getResult(names, edgeNames, 1, 3)
-	getResultD(names, edgeNames, 1, 3)
-	spt1 := getResult(names, edgeNames, 4, 6)
-	spt2 := getResultD(names, edgeNames, 4, 6)
-	if !sliceEqual(spt1[0], spt2[0]) {
-		t.Error()
-	}
-}
-
-func TestSptWith2hopsD(t *testing.T) {
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-		"AMkN2sRQyT3qHZQqwEycHCX2ezdZNpXNdJ",
-		"Ac54scP31i6h5zUsYGPegLf2yUSCK74KYC",
-		"AQAz1RTZLW6ptervbNzs29rXKvKJuFNxMg",
-	}
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[0]})
-	edgeNames = append(edgeNames, []string{names[0], names[2]})
-	edgeNames = append(edgeNames, []string{names[2], names[0]})
-	edgeNames = append(edgeNames, []string{names[2], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[2]})
-	edgeNames = append(edgeNames, []string{names[1], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[1]})
-	edgeNames = append(edgeNames, []string{names[4], names[0]})
-	edgeNames = append(edgeNames, []string{names[0], names[4]})
-	edgeNames = append(edgeNames, []string{names[2], names[5]})
-	edgeNames = append(edgeNames, []string{names[5], names[2]})
-	edgeNames = append(edgeNames, []string{names[3], names[6]})
-	edgeNames = append(edgeNames, []string{names[6], names[3]})
-	spt1 := getResult(names, edgeNames, 4, 5)
-	spt2 := getResultD(names, edgeNames, 4, 5)
-	if !sliceEqual(spt1[0], spt2[0]) {
-		t.Error()
-	}
-}
-
-func TestSptWithCircleD(t *testing.T) {
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-		"AMkN2sRQyT3qHZQqwEycHCX2ezdZNpXNdJ",
-		"Ac54scP31i6h5zUsYGPegLf2yUSCK74KYC",
-		"AQAz1RTZLW6ptervbNzs29rXKvKJuFNxMg",
-	}
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[0]})
-	edgeNames = append(edgeNames, []string{names[1], names[2]})
-	edgeNames = append(edgeNames, []string{names[2], names[1]})
-	edgeNames = append(edgeNames, []string{names[2], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[2]})
-	edgeNames = append(edgeNames, []string{names[3], names[4]})
-	edgeNames = append(edgeNames, []string{names[4], names[3]})
-	edgeNames = append(edgeNames, []string{names[4], names[5]})
-	edgeNames = append(edgeNames, []string{names[5], names[4]})
-	edgeNames = append(edgeNames, []string{names[5], names[6]})
-	edgeNames = append(edgeNames, []string{names[6], names[5]})
-	edgeNames = append(edgeNames, []string{names[6], names[0]})
-	edgeNames = append(edgeNames, []string{names[0], names[6]})
-	spt1 := getResult(names, edgeNames, 0, 6)
-	spt2 := getResultD(names, edgeNames, 0, 6)
-	if !sliceEqual(spt1[0], spt2[0]) {
-		t.Error()
-	}
-}
-
-func TestSptWithDiamondD(t *testing.T) {
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-		"AMkN2sRQyT3qHZQqwEycHCX2ezdZNpXNdJ",
-	}
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[4]})
-	edgeNames = append(edgeNames, []string{names[2], names[4]})
-	edgeNames = append(edgeNames, []string{names[3], names[4]})
-	edgeNames = append(edgeNames, []string{names[1], names[2]})
-	edgeNames = append(edgeNames, []string{names[2], names[3]})
-	edgeNames = append(edgeNames, []string{names[1], names[3]})
-	spt1 := getResult(names, edgeNames, 3, 1)
-	spt2 := getResultD(names, edgeNames, 3, 1)
-	if !sliceEqual(spt1[0], spt2[0]) {
-		t.Error()
-	}
-}
-
-func TestSptWithMultiPathD(t *testing.T) {
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-		"AMkN2sRQyT3qHZQqwEycHCX2ezdZNpXNdJ",
-		"Ac54scP31i6h5zUsYGPegLf2yUSCK74KYC",
-		"AQAz1RTZLW6ptervbNzs29rXKvKJuFNxMg",
-	}
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[2]})
-	edgeNames = append(edgeNames, []string{names[2], names[3]})
-	edgeNames = append(edgeNames, []string{names[3], names[4]})
-	edgeNames = append(edgeNames, []string{names[4], names[5]})
-	edgeNames = append(edgeNames, []string{names[0], names[2]})
-	edgeNames = append(edgeNames, []string{names[0], names[3]})
-	edgeNames = append(edgeNames, []string{names[0], names[4]})
-	spt1 := getResult(names, edgeNames, 5, 0)
-	spt2 := getResultD(names, edgeNames, 5, 0)
-	if !sliceEqual(spt1[0], spt2[0]) {
-		t.Error()
-	}
-}
-
-func TestBlackListWithMultiPathD(t *testing.T) {
-	nodes := new(sync.Map)
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
-		"AJtzEUDLzsRKbHC1Tfc1oNh8a1edpnVAUf",
-		"AWpW2ukMkgkgRKtwWxC3viXEX8ijLio2Ng",
-	}
-	for k, n := range names {
-		addr, _ := FromBase58(n)
-		nodes.Store(addr, int64(k))
-	}
-
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[0], names[2]})
-	edgeNames = append(edgeNames, []string{names[1], names[3]})
-	edgeNames = append(edgeNames, []string{names[2], names[3]})
-	edgeNames = append(edgeNames, []string{names[2], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[2]})
-
-	edgeDistance := make(map[int]int64)
-	edgeDistance[0] = 1
-	edgeDistance[1] = 2
-	edgeDistance[2] = 1
-	edgeDistance[3] = 2
-	edgeDistance[4] = 1
-	edgeDistance[5] = 1
-	if len(edgeDistance) != len(edgeNames) {
-		return
-	}
-
-	edges := new(sync.Map)
-	for i, en := range edgeNames {
-		NodeA := en[0]
-		NodeB := en[1]
-		addrA, _ := FromBase58(NodeA)
-		addrB, _ := FromBase58(NodeB)
-		var nodeANodeB EdgeId
-		copy(nodeANodeB[:AddrLen], addrA[:])
-		copy(nodeANodeB[AddrLen:], addrB[:])
-		edges.Store(nodeANodeB, edgeDistance[i])
-	}
-
-	fromAddress, err := FromBase58(names[3])
-	toAddress, err := FromBase58(names[0])
-	if err != nil {
-		fmt.Println(err)
-		return
-	}
-
-	blackAddr, err := FromBase58(names[1])
-	fmt.Println(ToBase58(blackAddr))
-	blackList := []Address{blackAddr}
-	//blackList := []common.Address {}
-
-	route := &DFS{}
-	route.NewTopology(nodes, edges, blackList)
-	spt1 := route.GetShortPathTree(fromAddress, toAddress)
-
-	from, _ := nodes.Load(fromAddress)
-	to, _ := nodes.Load(toAddress)
-	fmt.Printf("--- [dfs] path from [%d] to [%d]:\n", from, to)
-	for index := 0; index < len(spt1); index++ {
-		for _, v := range spt1[index] {
-			node, _ := nodes.Load(v)
-			fmt.Printf("%d ", node)
+		for i := range n {
+			tree, err := g.ShortestPaths(i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j, want := range dist[i] {
+				p, err := g.ShortestPath(i, j)
+				d, treeErr := tree.DistanceTo(j)
+				if want == inf {
+					if err != dijkstra.ErrNoPath || treeErr != err {
+						t.Fatal(i, j, p, err, treeErr)
+					}
+					continue
+				}
+				if err != nil || treeErr != nil || d != want || p.Cost != want || len(p.Nodes) == 0 || p.Nodes[0] != i || p.Nodes[len(p.Nodes)-1] != j {
+					t.Fatalf("trial %d, %d -> %d: want %d, got %v (%v), tree %d (%v)", trial, i, j, want, p, err, d, treeErr)
+				}
+				var sum int64
+				for k := 1; k < len(p.Nodes); k++ {
+					sum += weight[p.Nodes[k-1]][p.Nodes[k]]
+				}
+				if sum != want {
+					t.Fatal(p, sum)
+				}
+			}
 		}
-		fmt.Println()
-	}
-
-	route2 := &Dijkstra{}
-	route2.NewTopology(nodes, edges, blackList)
-	spt2 := route2.GetShortPathTree(fromAddress, toAddress)
-
-	fmt.Printf("--- [dijkstra] path from [%d] to [%d]:\n", from, to)
-	for index := 0; index < len(spt2); index++ {
-		for _, v := range spt2[index] {
-			node, _ := nodes.Load(v)
-			fmt.Printf("%d ", node)
-		}
-		fmt.Println()
-	}
-
-	if !sliceEqual(spt1[0], spt2[0]) {
-		t.Error()
 	}
 }
 
-func TestBlackListWithPairPathD(t *testing.T) {
-	nodes := new(sync.Map)
-	names := []string{
-		"AGeTrARjozPVLhuzMxZq36THMtvsrZNAHq",
-		"AYMnqA65pJFKAbbpD8hi5gdNDBmeFBy5hS",
+func TestConcurrentTies(t *testing.T) {
+	g := dijkstra.New[int]()
+	for _, i := range []int{2, 1} {
+		g.AddEdge(0, i, 1)
+		g.AddEdge(i, 3, 1)
 	}
-	for k, n := range names {
-		addr, _ := FromBase58(n)
-		nodes.Store(addr, int64(k))
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := g.ShortestPath(0, 3)
+			if err != nil || !slices.Equal(p.Nodes, []int{0, 2, 3}) || len(slices.Collect(g.SimplePaths(0, 3))) != 2 {
+				t.Error(p, err)
+			}
+		}()
 	}
+	wg.Wait()
+}
 
-	edgeNames := make([][]string, 0)
-	edgeNames = append(edgeNames, []string{names[0], names[1]})
-	edgeNames = append(edgeNames, []string{names[1], names[0]})
-
-	edgeDistance := make(map[int]int64)
-	edgeDistance[0] = 1
-	edgeDistance[1] = 1
-	if len(edgeDistance) != len(edgeNames) {
-		return
-	}
-
-	edges := new(sync.Map)
-	for i, en := range edgeNames {
-		NodeA := en[0]
-		NodeB := en[1]
-		addrA, _ := FromBase58(NodeA)
-		addrB, _ := FromBase58(NodeB)
-		var nodeANodeB EdgeId
-		copy(nodeANodeB[:AddrLen], addrA[:])
-		copy(nodeANodeB[AddrLen:], addrB[:])
-		edges.Store(nodeANodeB, edgeDistance[i])
-	}
-
-	fromAddress, err := FromBase58(names[0])
-	toAddress, err := FromBase58(names[1])
-	if err != nil {
-		fmt.Println(err)
-		return
-	}
-
-	blackAddr, err := FromBase58(names[1])
-	fmt.Println(ToBase58(blackAddr))
-	blackList := []Address{blackAddr}
-	//blackList := []common.Address {}
-
-	route := &DFS{}
-	route.NewTopology(nodes, edges, blackList)
-	spt1 := route.GetShortPathTree(fromAddress, toAddress)
-
-	from, _ := nodes.Load(fromAddress)
-	to, _ := nodes.Load(toAddress)
-	fmt.Printf("--- [dfs] path from [%d] to [%d]:\n", from, to)
-	for index := 0; index < len(spt1); index++ {
-		for _, v := range spt1[index] {
-			node, _ := nodes.Load(v)
-			fmt.Printf("%d ", node)
+func BenchmarkShortestPath(b *testing.B) {
+	g := dijkstra.New[int]()
+	for i := range 10000 {
+		g.AddEdge(i, i+1, 1)
+		if i+10 <= 10000 {
+			g.AddEdge(i, i+10, 5)
 		}
-		fmt.Println()
 	}
-
-	route2 := &Dijkstra{}
-	route2.NewTopology(nodes, edges, blackList)
-	spt2 := route2.GetShortPathTree(fromAddress, toAddress)
-
-	fmt.Printf("--- [dijkstra] path from [%d] to [%d]:\n", from, to)
-	for index := 0; index < len(spt2); index++ {
-		for _, v := range spt2[index] {
-			node, _ := nodes.Load(v)
-			fmt.Printf("%d ", node)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if p, err := g.ShortestPath(0, 10000); err != nil || p.Cost != 5000 {
+			b.Fatal(p.Cost, err)
 		}
-		fmt.Println()
 	}
 }

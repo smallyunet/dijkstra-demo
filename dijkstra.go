@@ -1,122 +1,114 @@
-// Package dijkstra provides an implementation of Dijkstra's shortest path algorithm
-// with support for blacklisted nodes. It was extracted from the original route package.
 package dijkstra
 
 import (
 	"math"
-	"sync"
+	"slices"
 )
 
-type Dijkstra struct {
-	DirectedGraph *DirectedGraph
+// Path contains nodes in source-to-destination order and their total edge cost.
+type Path[N comparable] struct {
+	Nodes []N
+	Cost  int64
 }
 
-func (dijkstra *Dijkstra) NewTopology(nodes, edges *sync.Map, blacklist []Address) {
-	directedGraph := NewDirectGraph(nodes, edges, blacklist)
-	dijkstra.DirectedGraph = directedGraph
-}
-
-func (dijkstra *Dijkstra) GetShortPathTree(from, to Address) ShortPathTree {
-	return dijkstra.DirectedGraph.GetPairShortestPath(from, to)
-}
-
-type DirectedGraph map[Address]Vertex
-
-type Vertex struct {
-	From map[Address]int64
-	To   map[Address]int64
-}
-
-func NewDirectGraph(nodes *sync.Map, edges *sync.Map, blacklist []Address) *DirectedGraph {
-	blackSet := make(map[Address]int)
-	for k, v := range blacklist {
-		blackSet[v] = k
+// ShortestPath returns one minimum-cost path. Equal costs favor the first
+// discovered route. See [Tree.PathTo] for possible errors.
+func (g *Graph[N]) ShortestPath(from, to N) (Path[N], error) {
+	if _, ok := g.adj[to]; !ok {
+		return Path[N]{}, ErrNodeNotFound
 	}
-	dg := make(DirectedGraph)
-	nodes.Range(func(key, value interface{}) bool {
-		vernice := Vertex{
-			From: make(map[Address]int64),
-			To:   make(map[Address]int64),
-		}
-		if _, ok := blackSet[key.(Address)]; !ok {
-			dg[key.(Address)] = vernice
-		}
-		return true
-	})
-	edges.Range(func(key, value interface{}) bool {
-		addr1 := key.(EdgeId).GetAddr1()
-		addr2 := key.(EdgeId).GetAddr2()
-		_, ok1 := dg[addr1]
-		_, ok2 := dg[addr2]
-		if ok1 && ok2 {
-			dg[addr1].From[addr2] = value.(int64)
-			dg[addr2].To[addr1] = value.(int64)
-		}
-		return true
-	})
-	return &dg
+	tree, err := g.search(from, &to)
+	if err != nil {
+		return Path[N]{}, err
+	}
+	return tree.PathTo(to)
 }
 
-func (g *DirectedGraph) GetPairShortestPath(from, to Address) ShortPathTree {
-	dist := map[Address]int64{from: 0}
-	prev := map[Address]int64{from: 0}
-	pathList := map[Address][]Address{from: {from}}
-	g.searchPathDijkstra(dist, prev, from, to, &pathList)
-	path := pathList[to]
-	// reverse path slice for interface format
-	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
-		path[i], path[j] = path[j], path[i]
-	}
-	return ShortPathTree{path}
+// Tree holds a snapshot of shortest paths from one source.
+type Tree[N comparable] struct {
+	source N
+	dist   map[N]uint64
+	prev   map[N]N
 }
 
-func (g *DirectedGraph) searchPathDijkstra(dist, prev map[Address]int64, from, to Address,
-	pathList *map[Address][]Address) {
-	// already find shortest path
-	if from == to {
-		return
+// ShortestPaths computes a reusable tree or returns ErrNodeNotFound for an
+// unknown source. Later changes to the graph do not affect the tree.
+func (g *Graph[N]) ShortestPaths(from N) (*Tree[N], error) {
+	return g.search(from, nil)
+}
+
+// DistanceTo returns the minimum cost or ErrNodeNotFound, ErrNoPath or ErrOverflow.
+func (t *Tree[N]) DistanceTo(to N) (int64, error) {
+	d, ok := t.dist[to]
+	switch {
+	case !ok:
+		return 0, ErrNodeNotFound
+	case d == unreachable:
+		return 0, ErrNoPath
+	case d == overflow:
+		return 0, ErrOverflow
+	default:
+		return int64(d), nil
 	}
-	// find all reachable node
-	for node, distance := range (*g)[from].To {
-		if _, ok := dist[node]; !ok {
-			dist[node] = math.MaxInt64
-		}
-		if _, ok := prev[node]; !ok {
-			dist[node] = func(a, b int64) int64 {
-				if a < b {
-					// dynamic update path which not in prev and have min distance
-					temp := make([]Address, len((*pathList)[from]))
-					copy(temp, (*pathList)[from])
-					(*pathList)[node] = append(temp, node)
-					return a
-				}
-				return b
-			}(dist[from]+distance, dist[node])
-		}
+}
+
+// PathTo returns a fresh path or the same error as [Tree.DistanceTo].
+func (t *Tree[N]) PathTo(to N) (Path[N], error) {
+	cost, err := t.DistanceTo(to)
+	if err != nil {
+		return Path[N]{}, err
 	}
-	// find nearest node
-	var nearestNode Address
-	minDistance := int64(math.MaxInt64)
-	for node, distance := range dist {
-		if _, ok := prev[node]; !ok {
-			if distance < minDistance {
-				nearestNode = node
-				minDistance = distance
+	nodes := []N{to}
+	for to != t.source {
+		to = t.prev[to]
+		nodes = append(nodes, to)
+	}
+	slices.Reverse(nodes)
+	return Path[N]{nodes, cost}, nil
+}
+
+// Saturate at one beyond MaxInt64. Propagating that value distinguishes
+// reachable but unrepresentable distances from disconnected nodes.
+const (
+	overflow    uint64 = math.MaxInt64 + 1
+	unreachable uint64 = math.MaxUint64
+)
+
+func (g *Graph[N]) search(from N, target *N) (*Tree[N], error) {
+	if _, ok := g.adj[from]; !ok {
+		return nil, ErrNodeNotFound
+	}
+	t := &Tree[N]{source: from, prev: make(map[N]N)}
+	if target == nil {
+		// A reusable snapshot must recognize even disconnected nodes.
+		t.dist = make(map[N]uint64, len(g.adj))
+		for n := range g.adj {
+			t.dist[n] = unreachable
+		}
+	} else {
+		t.dist = map[N]uint64{*target: unreachable}
+	}
+	t.dist[from] = 0
+	q := queue[N]{{node: from}}
+	order := 0
+	for len(q) > 0 {
+		cur := q.pop()
+		if cur.cost != t.dist[cur.node] {
+			continue
+		}
+		if target != nil && cur.node == *target {
+			break
+		}
+		for _, e := range g.adj[cur.node] {
+			cost := min(overflow, cur.cost+uint64(e.weight))
+			if old, seen := t.dist[e.to]; seen && cost >= old {
+				continue
 			}
-			// if more than one nearest node, select target node if exist
-			if distance == minDistance && node == to {
-				nearestNode = node
-				minDistance = distance
-			}
+			t.dist[e.to] = cost
+			t.prev[e.to] = cur.node
+			order++
+			q.push(entry[N]{e.to, cost, order})
 		}
 	}
-	// if no nearest node from this 'from'
-	if minDistance == int64(math.MaxInt64) {
-		return
-	}
-	// update prev set
-	if _, ok := prev[nearestNode]; !ok {
-		prev[nearestNode] = int64(len(prev))
-	}
-	g.searchPathDijkstra(dist, prev, nearestNode, to, pathList)
+	return t, nil
 }
